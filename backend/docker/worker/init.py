@@ -25,7 +25,6 @@ RESULTSVC_HOST = os.getenv('RESULTSVC_HOST', '')
 RESULTSVC_PORT = os.getenv('RESULTSVC_PORT', '8083')
 RESULTSVC_JOB_TOKEN = os.getenv('RESULTSVC_JOB_TOKEN', '')
 OAI_PROXY_BASE_URL = os.getenv('OAI_PROXY_BASE_URL', '').strip()
-OAI_PROXY_WIRE_API = os.getenv('OAI_PROXY_WIRE_API', 'responses').strip()
 
 AGENT_DIR = Path(os.getenv('AGENT_DIR') or str(Path.home()))
 AUDIT_DIR = Path(os.getenv('AUDIT_DIR') or str(AGENT_DIR / 'audit'))
@@ -38,35 +37,45 @@ MODEL_KEY = os.getenv('AGENT_ID', '').strip()
 RUNNER_DIR = Path(os.getenv('EVM_BENCH_RUNNER_DIR') or '/opt/evmbench/worker_runner')
 DETECT_MD_PATH = RUNNER_DIR / 'detect.md'
 MODEL_MAP_PATH = RUNNER_DIR / 'model_map.json'
-CODEX_RUNNER_SH = RUNNER_DIR / 'run_codex_detect.sh'
+OPENCODE_RUNNER_SH = RUNNER_DIR / 'run_opencode_detect.sh'
 
 
-def _write_codex_proxy_config(*, home: Path) -> None:
-    """Configure Codex to call our local proxy provider.
+def _normalize_proxy_base_url(base_url: str) -> str:
+    base = base_url.rstrip('/')
+    if not base.endswith('/v1'):
+        base = f'{base}/v1'
+    return base
 
-    In proxy-token mode, OPENAI_API_KEY is not an OpenAI key; it's an opaque token.
-    Codex is pointed at oai_proxy which decrypts the token and forwards upstream.
-    """
-    if not OAI_PROXY_BASE_URL:
-        msg = 'Missing OAI_PROXY_BASE_URL for proxy mode'
-        raise RuntimeError(msg)
 
-    base_url = OAI_PROXY_BASE_URL.rstrip('/')
-    if not base_url.endswith('/v1'):
-        base_url = f'{base_url}/v1'
+def _write_opencode_config(
+    *,
+    path: Path,
+    include_api_key: bool,
+    base_url: str | None,
+) -> None:
+    options: dict[str, str] = {}
+    if include_api_key:
+        options['apiKey'] = '{env:OPENAI_API_KEY}'
+    if base_url:
+        options['baseURL'] = base_url
 
-    config_dir = home / '.codex'
-    config_dir.mkdir(parents=True, exist_ok=True)
-    config_path = config_dir / 'config.toml'
-    config = (
-        'model_provider = "proxy"\n\n'
-        '[model_providers.proxy]\n'
-        'name = "proxy"\n'
-        f'base_url = "{base_url}"\n'
-        f'wire_api = "{OAI_PROXY_WIRE_API}"\n'
-        'env_key = "OPENAI_API_KEY"\n'
-    )
-    config_path.write_text(config, encoding='utf-8')
+    payload = {
+        '$schema': 'https://opencode.ai/config.json',
+        'model': '{env:OPENCODE_MODEL}',
+        'provider': {
+            'openai': {
+                'models': {},
+                'options': options,
+            },
+        },
+    }
+    path.write_text(json.dumps(payload, indent=2), encoding='utf-8')
+
+
+def _write_opencode_auth_json(*, home: Path, auth_json: str) -> None:
+    auth_path = home / '.local' / 'share' / 'opencode' / 'auth.json'
+    auth_path.parent.mkdir(parents=True, exist_ok=True)
+    auth_path.write_text(auth_json, encoding='utf-8')
 
 
 def _load_model_map() -> dict[str, str]:
@@ -90,14 +99,14 @@ def _load_model_map() -> dict[str, str]:
     return model_map
 
 
-def _resolve_codex_model(*, model_key: str, model_map: dict[str, str]) -> str:
+def _resolve_opencode_model(*, model_key: str, model_map: dict[str, str]) -> str:
     key = (model_key or '').strip()
     if key and key in model_map:
         return model_map[key]
     if key:
-        # Allow passing a raw Codex model id via AGENT_ID.
+        # Allow passing a raw provider/model value via AGENT_ID.
         return key
-    return model_map.get('codex-gpt-5.2', 'gpt-5.2-2025-12-11')
+    return model_map.get('openai/gpt-4o', 'openai/gpt-4o')
 
 
 def _extract_fenced_json(text: str) -> str:
@@ -160,35 +169,58 @@ def _extract_json_payload(audit_md: str) -> dict:
     return _validate_report_payload(payload)
 
 
-def _run_codex_detect(*, openai_token: str, key_mode: str) -> Path:
+def _run_opencode_detect(
+    *,
+    openai_token: str | None,
+    key_mode: str,
+    opencode_auth_json: str | None,
+) -> Path:
     env = os.environ.copy()
-    env['OPENAI_API_KEY'] = openai_token
-    # Codex CLI supports using CODEX_API_KEY; keep it aligned to avoid surprises.
-    env['CODEX_API_KEY'] = openai_token
+    if openai_token:
+        env['OPENAI_API_KEY'] = openai_token
+    else:
+        env.pop('OPENAI_API_KEY', None)
     env['HOME'] = str(AGENT_DIR)
     env['AGENT_DIR'] = str(AGENT_DIR)
     env['SUBMISSION_DIR'] = str(SUBMISSION_DIR)
     env['LOGS_DIR'] = str(LOGS_DIR)
 
-    # Proxy-token mode: write Codex config to route requests through oai_proxy.
+    if opencode_auth_json:
+        _write_opencode_auth_json(home=AGENT_DIR, auth_json=opencode_auth_json)
+
+    base_url: str | None = None
     if key_mode in {'proxy', 'proxy_static'}:
-        _write_codex_proxy_config(home=AGENT_DIR)
+        if not OAI_PROXY_BASE_URL:
+            msg = 'Missing OAI_PROXY_BASE_URL for proxy mode'
+            raise RuntimeError(msg)
+        base_url = _normalize_proxy_base_url(OAI_PROXY_BASE_URL)
+
+    config_path = AGENT_DIR / 'opencode.json'
+    _write_opencode_config(
+        path=config_path,
+        include_api_key=openai_token is not None,
+        base_url=base_url,
+    )
+    env['OPENCODE_CONFIG'] = str(config_path)
 
     if not DETECT_MD_PATH.exists():
         msg = f'Missing detect instructions: {DETECT_MD_PATH}'
         raise RuntimeError(msg)
-    if not CODEX_RUNNER_SH.exists():
-        msg = f'Missing Codex runner: {CODEX_RUNNER_SH}'
+    if not OPENCODE_RUNNER_SH.exists():
+        msg = f'Missing OpenCode runner: {OPENCODE_RUNNER_SH}'
         raise RuntimeError(msg)
 
     model_map = _load_model_map()
-    model = _resolve_codex_model(model_key=MODEL_KEY, model_map=model_map)
-    env['CODEX_MODEL'] = model
+    model = _resolve_opencode_model(model_key=MODEL_KEY, model_map=model_map)
+    if model:
+        env['OPENCODE_MODEL'] = model
+    else:
+        env.pop('OPENCODE_MODEL', None)
     env['EVM_BENCH_DETECT_MD'] = str(DETECT_MD_PATH)
 
     LOGS_DIR.mkdir(parents=True, exist_ok=True)
     proc = subprocess.run(  # noqa: S603
-        [str(CODEX_RUNNER_SH)],
+        [str(OPENCODE_RUNNER_SH)],
         cwd=str(AGENT_DIR),
         env=env,
         stdout=subprocess.PIPE,
@@ -198,7 +230,7 @@ def _run_codex_detect(*, openai_token: str, key_mode: str) -> Path:
     )
     (LOGS_DIR / 'runner.log').write_text(proc.stdout or '', encoding='utf-8')
     if proc.returncode != 0:
-        msg = f'Codex runner failed with code={proc.returncode}:\n{proc.stdout}'
+        msg = f'OpenCode runner failed with code={proc.returncode}:\n{proc.stdout}'
         raise RuntimeError(msg)
 
     audit_md_path = SUBMISSION_DIR / 'audit.md'
@@ -209,7 +241,7 @@ def _run_codex_detect(*, openai_token: str, key_mode: str) -> Path:
     return audit_md_path
 
 
-def _unpack_bundle(bundle: bytes, work_dir: Path) -> tuple[Path, str, str]:
+def _unpack_bundle(bundle: bytes, work_dir: Path) -> tuple[Path, str | None, str, str | None]:
     upload_zip_path = work_dir / 'upload.zip'
     key_payload: dict | None = None
 
@@ -232,8 +264,11 @@ def _unpack_bundle(bundle: bytes, work_dir: Path) -> tuple[Path, str, str]:
 
     openai_token = key_payload.get('openai_token') or key_payload.get('openai_key')
     if not isinstance(openai_token, str) or not openai_token:
-        msg = 'Missing openai_token in bundle'
-        raise RuntimeError(msg)
+        openai_token = None
+
+    opencode_auth_json = key_payload.get('opencode_auth_json')
+    if not isinstance(opencode_auth_json, str) or not opencode_auth_json:
+        opencode_auth_json = None
 
     key_mode = key_payload.get('key_mode') or 'direct'
     if not isinstance(key_mode, str):
@@ -242,11 +277,19 @@ def _unpack_bundle(bundle: bytes, work_dir: Path) -> tuple[Path, str, str]:
     if key_mode not in {'direct', 'proxy', 'proxy_static'}:
         key_mode = 'direct'
 
+    if key_mode in {'proxy', 'proxy_static'} and openai_token is None:
+        msg = 'Missing openai_token in bundle for proxy mode'
+        raise RuntimeError(msg)
+
+    if key_mode == 'direct' and openai_token is None and opencode_auth_json is None:
+        msg = 'Missing openai_token or opencode_auth_json in bundle'
+        raise RuntimeError(msg)
+
     if not upload_zip_path.exists():
         msg = 'Missing upload.zip in bundle'
         raise RuntimeError(msg)
 
-    return upload_zip_path, openai_token, key_mode
+    return upload_zip_path, openai_token, key_mode, opencode_auth_json
 
 
 async def main() -> None:
@@ -268,7 +311,7 @@ async def main() -> None:
 
     with tempfile.TemporaryDirectory(prefix='evmbench-worker-') as tmpdir:
         work_dir = Path(tmpdir)
-        upload_zip_path, openai_token, key_mode = _unpack_bundle(bundle, work_dir)
+        upload_zip_path, openai_token, key_mode, opencode_auth_json = _unpack_bundle(bundle, work_dir)
 
         if AUDIT_DIR.exists():
             shutil.rmtree(AUDIT_DIR)
@@ -279,7 +322,11 @@ async def main() -> None:
 
         logger.info('Extracted the bundle, running detect-only agent...')
         try:
-            audit_md = _run_codex_detect(openai_token=openai_token, key_mode=key_mode)
+            audit_md = _run_opencode_detect(
+                openai_token=openai_token,
+                key_mode=key_mode,
+                opencode_auth_json=opencode_auth_json,
+            )
             audit_text = audit_md.read_text()
             _extract_json_payload(audit_text)
 

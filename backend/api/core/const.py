@@ -1,4 +1,4 @@
 ALLOWED_MODELS = {
-    'codex-gpt-5.1-codex-max',
-    'codex-gpt-5.2',
+    'openai/gpt-4o',
+    'openai/gpt-4.1',
 }

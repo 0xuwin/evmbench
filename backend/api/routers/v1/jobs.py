@@ -1,3 +1,5 @@
+import base64
+import json
 import os
 import uuid
 from contextlib import suppress
@@ -80,11 +82,35 @@ def _resolve_openai_key(form: StartJobForm) -> str | None:
     return static_key or form.openai_key
 
 
-async def _maybe_validate_user_key(*, form: StartJobForm, openai_key: str | None) -> None:
-    # Validate user-provided keys (skip if using static keys)
+def _resolve_opencode_auth_json() -> str | None:
+    raw = settings.BACKEND_OPENCODE_AUTH_JSON_B64
+    if raw is None:
+        return None
+
+    try:
+        decoded = base64.b64decode(raw.get_secret_value()).decode('utf-8')
+        payload = json.loads(decoded)
+    except Exception as err:
+        raise HTTPException(status_code=500, detail='Invalid BACKEND_OPENCODE_AUTH_JSON_B64') from err
+
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=500, detail='Invalid BACKEND_OPENCODE_AUTH_JSON_B64 payload')
+
+    return decoded
+
+
+async def _maybe_validate_user_key(
+    *,
+    form: StartJobForm,
+    openai_key: str | None,
+    use_opencode_auth: bool,
+) -> None:
+    # Validate user-provided keys (skip if using static keys or OpenCode auth bundle)
     if settings.BACKEND_USE_PROXY_STATIC_KEY:
         return
     if settings.BACKEND_STATIC_OAI_KEY is not None:
+        return
+    if use_opencode_auth:
         return
     if not form.openai_key:
         return
@@ -102,13 +128,21 @@ async def _maybe_validate_user_key(*, form: StartJobForm, openai_key: str | None
             raise HTTPException(status_code=401, detail='Invalid API key')
 
 
-def _encode_openai_token(*, openai_key: str, use_proxy_static: bool, use_proxy_tokens: bool) -> tuple[str, str]:
+def _encode_openai_token(
+    *,
+    openai_key: str | None,
+    use_proxy_static: bool,
+    use_proxy_tokens: bool,
+    allow_missing_key: bool,
+) -> tuple[str | None, str]:
     """Return (openai_token, key_mode) for the worker bundle."""
     if use_proxy_static:
         # Marker token (not a real credential). The proxy substitutes its static key.
         return 'STATIC', 'proxy_static'
 
     if use_proxy_tokens:
+        if openai_key is None:
+            raise HTTPException(status_code=412, detail='openai_key is required')
         if settings.OAI_PROXY_AES_KEY is None:
             raise HTTPException(status_code=500, detail='OAI_PROXY_AES_KEY must be set for proxy mode')
         return (
@@ -118,6 +152,11 @@ def _encode_openai_token(*, openai_key: str, use_proxy_static: bool, use_proxy_t
             ),
             'proxy',
         )
+
+    if openai_key is None:
+        if allow_missing_key:
+            return None, 'direct'
+        raise HTTPException(status_code=412, detail='openai_key is required')
 
     return openai_key, 'direct'
 
@@ -134,25 +173,37 @@ async def start_job(
 
     use_proxy_static = settings.BACKEND_USE_PROXY_STATIC_KEY
     use_proxy_tokens = settings.BACKEND_OAI_KEY_MODE == 'proxy'
+    opencode_auth_json = _resolve_opencode_auth_json()
+    use_opencode_auth = opencode_auth_json is not None
     openai_key = _resolve_openai_key(form)
 
-    if not use_proxy_static and not openai_key:
+    if not use_proxy_static and not use_opencode_auth and not openai_key:
         raise HTTPException(status_code=412, detail='openai_key is required')
 
-    await _maybe_validate_user_key(form=form, openai_key=openai_key)
+    await _maybe_validate_user_key(
+        form=form,
+        openai_key=openai_key,
+        use_opencode_auth=use_opencode_auth,
+    )
 
     job_id = uuid.uuid4()
     secret_ref = os.urandom(32).hex()
     result_token = os.urandom(32).hex()
 
     openai_token, key_mode = _encode_openai_token(
-        openai_key=openai_key or '',
+        openai_key=openai_key,
         use_proxy_static=use_proxy_static,
         use_proxy_tokens=use_proxy_tokens,
+        allow_missing_key=use_opencode_auth,
     )
 
     try:
-        bundle = build_secret_bundle(upload=form.file, openai_token=openai_token, key_mode=key_mode)
+        bundle = build_secret_bundle(
+            upload=form.file,
+            openai_token=openai_token,
+            key_mode=key_mode,
+            opencode_auth_json=opencode_auth_json,
+        )
         await secret_storage.save_secret(secret_ref, bundle)
 
         job = Job(

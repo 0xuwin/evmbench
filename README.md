@@ -45,10 +45,10 @@ Frontend (Next.js)
 1. User uploads a zip of contract files via the frontend. The UI sends the archive, selected model key, and (optionally) an OpenAI API key to `/v1/jobs/start`.
 2. The backend creates a job record in Postgres, stores a secret bundle in the Secrets Service, and publishes a message to RabbitMQ.
 3. The Instancer consumes the job and starts a worker (Docker locally; Kubernetes backend is optional).
-4. The worker fetches its bundle from the Secrets Service, unpacks the uploaded zip to `audit/`, then runs Codex in "detect-only" mode:
+4. The worker fetches its bundle from the Secrets Service, unpacks the uploaded zip to `audit/`, then runs OpenCode in "detect-only" mode:
    - prompt: `backend/worker_runner/detect.md` (copied to `$HOME/AGENTS.md` inside the container)
-   - model map: `backend/worker_runner/model_map.json` (maps UI model keys to Codex model IDs)
-   - command wrapper: `backend/worker_runner/run_codex_detect.sh`
+   - model map: `backend/worker_runner/model_map.json` (maps UI model keys to OpenCode provider/model values)
+   - command wrapper: `backend/worker_runner/run_opencode_detect.sh`
 5. The agent writes `submission/audit.md`. The worker validates that the output contains parseable JSON with `{"vulnerabilities": [...]}` and then uploads it to the Results Service.
 6. The frontend polls job status and renders the report with file navigation and annotations.
 
@@ -60,8 +60,9 @@ See `SECURITY.md` for the full trust model and operational guidance.
 
 OpenAI credential handling:
 
-- **Direct BYOK (default)**: worker receives a plaintext OpenAI key (`OPENAI_API_KEY` / `CODEX_API_KEY`).
+- **Direct BYOK (default)**: worker receives a plaintext OpenAI key (`OPENAI_API_KEY`).
 - **Proxy-token mode (optional)**: worker receives an opaque token and routes requests through `oai_proxy` (plaintext key stays outside the worker).
+- **OpenCode auth bundle (optional)**: backend stores a base64-encoded `~/.local/share/opencode/auth.json` and workers use that auth instead of per-request API keys.
 
 Enabling proxy-token mode:
 
@@ -72,7 +73,17 @@ cp .env.example .env
 docker compose --profile proxy up -d --build
 ```
 
-Operational note: worker runtime is bounded by default; override the max audit runtime with `EVM_BENCH_CODEX_TIMEOUT_SECONDS` (default: 10800 seconds).
+Enabling OpenCode auth bundle mode:
+
+```bash
+cd backend
+cp .env.example .env
+opencode auth login
+# set BACKEND_OPENCODE_AUTH_JSON_B64 to: base64 -w0 ~/.local/share/opencode/auth.json
+docker compose up -d --build
+```
+
+Operational note: worker runtime is bounded by default; override the max audit runtime with `EVM_BENCH_AGENT_TIMEOUT_SECONDS` (default: 10800 seconds).
 
 ## Key services
 
@@ -103,9 +114,9 @@ Operational note: worker runtime is bounded by default; override the max audit r
 │   ├── resultsvc/            Results ingestion + persistence
 │   ├── oai_proxy/            Optional OpenAI proxy (proxy-token mode)
 │   ├── prunner/              Optional cleanup of stale workers
-│   ├── worker_runner/        Detect prompt + model map + Codex runner script
+│   ├── worker_runner/        Detect prompt + model map + OpenCode runner script
 │   ├── docker/
-│   │   ├── base/             Base image: codex, foundry, slither, node, tools
+│   │   ├── base/             Base image: opencode, foundry, slither, node, tools
 │   │   ├── backend/          Backend services image
 │   │   └── worker/           Worker image + entrypoint
 │   └── compose.yml           Full stack (DB/MQ + services)

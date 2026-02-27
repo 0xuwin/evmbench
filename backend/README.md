@@ -31,6 +31,18 @@ Proxy-token mode (optional):
 docker compose --profile proxy up -d --build
 ```
 
+OpenCode auth bundle mode (optional):
+
+```bash
+# authenticate OpenCode once on the host
+opencode auth login
+
+# put the base64-encoded auth file into backend/.env
+# BACKEND_OPENCODE_AUTH_JSON_B64=$(base64 -w0 ~/.local/share/opencode/auth.json)
+
+docker compose up -d --build
+```
+
 ## k8s development
 ```bash
 # install kind from https://kind.sigs.k8s.io/docs/user/quick-start/

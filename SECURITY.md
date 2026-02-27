@@ -14,7 +14,7 @@ This document describes the trust boundaries and the two supported approaches fo
 
 ### Direct BYOK (default)
 
-The user provides an OpenAI API key and the worker uses it directly (exported as `OPENAI_API_KEY` / `CODEX_API_KEY`).
+The user provides an OpenAI API key and the worker uses it directly (exported as `OPENAI_API_KEY`).
 
 This is designed for local use and straightforward self-hosting where the operator accepts that secrets are present in the worker environment.
 
@@ -30,10 +30,15 @@ Instead:
 
 This reduces the blast radius of a compromised worker by keeping plaintext API keys out of the agent container.
 
+### OpenCode auth bundle (optional)
+
+Instead of per-request API keys, the backend can provide a base64-encoded OpenCode auth bundle
+(`~/.local/share/opencode/auth.json`) to workers. This keeps credentials centralized and avoids
+storing provider keys in user uploads, while still treating the worker runtime as untrusted.
+
 ## Operational guidance
 
 - Run workers with minimal privileges and scoped access; do not mount host credentials or unrelated secrets.
 - Avoid logging request headers and environment variables in production environments.
 - Assume agent output is untrusted input; validate and sanitize before using it in other systems.
-
 
