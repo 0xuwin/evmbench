@@ -47,7 +47,6 @@ fi
 timeout --signal=KILL "${TIMEOUT_SECONDS}s" opencode run \
   "${MODEL_ARGS[@]}" \
   "${AGENT_ARGS[@]}" \
-  --file "${AGENT_DIR}/AGENTS.md" \
   "${LAUNCHER_PROMPT}" \
   > "${SUBMISSION_DIR}/audit.md" 2> "${LOGS_DIR}/agent.log"
 

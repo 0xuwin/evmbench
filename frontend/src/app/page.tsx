@@ -34,7 +34,7 @@ export default function Page() {
   const router = useRouter()
   const { files, packageName, setUpload, clearUpload } = useUploadStore()
   const [openaiKey, setOpenaiKey] = useSessionStorage("evmbench.openaiKey", "")
-  const [model, setModel] = useState("openai/gpt-4o")
+  const [model, setModel] = useState("openai/gpt-5.2-codex")
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [submitError, setSubmitError] = useState<string | null>(null)
   const [recentJobs, setRecentJobs] = useLocalStorage<RecentJob[]>(
@@ -224,11 +224,8 @@ export default function Page() {
                       <SelectValue placeholder="Select model" />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="openai/gpt-4o">
-                        openai/gpt-4o
-                      </SelectItem>
-                      <SelectItem value="openai/gpt-4.1">
-                        openai/gpt-4.1
+                      <SelectItem value="openai/gpt-5.2-codex">
+                        openai/gpt-5.2-codex
                       </SelectItem>
                     </SelectContent>
                   </Select>
